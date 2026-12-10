@@ -1,4 +1,4 @@
-# F50SSH
+# f50_ssh
 
 中兴 F50 / U30 Air 等 aarch64 随身WiFi 的 Magisk SSH 服务模块。
 
