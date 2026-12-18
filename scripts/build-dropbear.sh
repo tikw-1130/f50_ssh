@@ -32,6 +32,9 @@ fi
 #    注意：STATIC=1 且去掉 -Wl,-pie（buildroot 工具链默认 PIE 会在静态产物中
 #    残留 PT_INTERP，Android 上无法运行）
 cd "dropbear-${DB_VER}"
+# 必须在 make 之前：Makefile.in 用 $(wildcard ./localoptions.h) 决定
+# 是否加 -DLOCALOPTIONS_H_EXISTS，options.h 再据此包含本文件
+cp "$ROOT/scripts/localoptions.h" ./localoptions.h
 [ -f Makefile ] || ./configure --host="$P" \
     CC="$P-gcc" AR="$P-ar" RANLIB="$P-ranlib" STRIP="$P-strip" \
     --disable-zlib --disable-utmp --disable-wtmp --disable-lastlog
@@ -41,7 +44,8 @@ make -j"$(nproc)" STATIC=1 PROGRAMS="dropbear dropbearkey dbclient scp"
 
 # 4. 校验：必须零 INTERP、零 NEEDED（纯静态）
 "$P-readelf" -l dropbear | grep -q INTERP && { echo "!! 仍含动态解释器"; exit 1; }
-"$P-strip" dropbear dropbearkey dropbearconvert dbclient scp
+# dropbearconvert 不在上面的 PROGRAMS 里，strip 找不到文件会让 set -e 直接中断
+"$P-strip" dropbear dropbearkey dbclient scp
 
 # 5. 输出到 module/bin/
 OUT="$ROOT/module/bin"

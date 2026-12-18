@@ -1,8 +1,8 @@
 id=f50_ssh
 name=f50_ssh
-version=1.0
-versionCode=100
+version=1.0.2
+versionCode=102
 author=tikw_1130
-description=中兴F50随身WiFi SSH服务（端口2222）：密码明文存于 /data/adb/f50ssh/password.conf 可直接查看修改；装好默认密码 admin；不含ttyd/公钥；开机自启，Magisk 停用+重启即关。
+description=中兴F50随身WiFi SSH服务（端口2222）：密码明文存于 /data/adb/f50ssh/password.conf 可直接查看修改；装好默认密码 admin；不含ttyd/公钥；开机自启，Magisk 停用+重启即关；scp 需加 -O（无 SFTP）。
 updateJson=https://raw.githubusercontent.com/tikw-1130/f50_ssh/main/update.json
 minMagisk=20400

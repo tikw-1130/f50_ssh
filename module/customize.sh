@@ -2,7 +2,7 @@
 SKIPUNZIP=0
 
 ui_print "==============================="
-ui_print "  F50SSH  v1.0"
+ui_print "  F50SSH  v1.0.2"
 ui_print "==============================="
 
 # Magisk 安装环境的 $ARCH 取值为 arm/arm64/x86/x64

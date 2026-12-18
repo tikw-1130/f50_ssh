@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ============ F50 SSH 服务 (v2.0) ============
+# ============ F50 SSH 服务 (v1.0.2) ============
 # 用法: sh /data/adb/modules/f50_ssh/service.sh [start|stop|restart|status]
 #   start(默认)  启动（开机由 Magisk 自动调用）
 #   stop         停止 SSH（立即生效）
@@ -14,6 +14,30 @@ OPTS=$SSH_DIR/ssh.opts         # 可选：SSH_ENABLE / SSH_PORT
 
 mkdir -p "$SSH_DIR"; chmod 700 "$SSH_DIR"
 log(){ echo "[f50_ssh $(date '+%m-%d %H:%M:%S')] $*" >>"$LOG"; }
+
+# ---------- 独立清理脚本（模块目录被手动删除后仍可用） ----------
+cat > "$SSH_DIR/cleanup.sh" <<'EOF'
+#!/system/bin/sh
+# f50_ssh 独立清理脚本：模块目录被手动 rm -rf 后 uninstall.sh 不会执行，
+# 此时用本脚本兜底。用法: sh /data/adb/f50ssh/cleanup.sh
+DB=/data/adb/modules/f50_ssh/bin/dropbear
+for p in $(pidof dropbear 2>/dev/null); do
+  e=$(readlink /proc/$p/exe 2>/dev/null)
+  case "$e" in "$DB"|"$DB (deleted)") kill "$p" 2>/dev/null ;; esac
+done
+umount /etc/passwd 2>/dev/null
+umount /system/etc/passwd 2>/dev/null
+while iptables -D INPUT -p tcp -j F50SSH 2>/dev/null; do :; done
+iptables -F F50SSH 2>/dev/null
+iptables -X F50SSH 2>/dev/null
+SSH_PORT=2222
+[ -f /data/adb/f50ssh/ssh.opts ] && . /data/adb/f50ssh/ssh.opts
+iptables -D INPUT -p tcp --dport "${SSH_PORT:-2222}" -j ACCEPT 2>/dev/null
+[ "${SSH_PORT:-2222}" != 2222 ] && iptables -D INPUT -p tcp --dport 2222 -j ACCEPT 2>/dev/null
+echo "== 清理完成；重启一次可清除 Magisk magic mount 与 live SELinux 规则 =="
+rm -rf /data/adb/f50ssh
+EOF
+chmod 755 "$SSH_DIR/cleanup.sh" 2>/dev/null
 alive(){ [ -n "$1" ] && [ -d "/proc/$1" ] && [ "$(readlink /proc/$1/exe 2>/dev/null)" = "$DB" ]; }
 stop_all(){
   kill "$(cat "$SSH_DIR/dropbear.pid" 2>/dev/null)" 2>/dev/null
@@ -79,10 +103,27 @@ grep -qs '^root:' /etc/passwd 2>/dev/null || \
 [ -f "$SSH_DIR/dropbear_rsa_host_key" ] || \
   "$MODDIR/bin/dropbearkey" -t rsa -s 2048 -f "$SSH_DIR/dropbear_rsa_host_key" >>"$LOG" 2>&1
 
-# ---------- 防火墙放行 ----------
+# ---------- 暴露 scp/dbclient 到会话 PATH ----------
+# dropbear 用编译期 DEFAULT_ROOT_PATH（末尾已含 /data/adb/f50ssh/bin）覆盖会话 PATH，
+# 所以这里只需保证目录里真有可执行文件；必须在"防重复启动"早退之前执行。
+mkdir -p "$SSH_DIR/bin"
+for f in scp dbclient; do
+  [ -x "$MODDIR/bin/$f" ] || { log "WARN 缺少 $MODDIR/bin/$f，跳过"; continue; }
+  rm -f "$SSH_DIR/bin/$f"
+  # 软链优先（跟随模块升级），失败回退复制
+  ln -s "$MODDIR/bin/$f" "$SSH_DIR/bin/$f" 2>/dev/null \
+    || cp -f "$MODDIR/bin/$f" "$SSH_DIR/bin/$f"
+  [ -x "$SSH_DIR/bin/$f" ] || log "ERROR $SSH_DIR/bin/$f 不可执行"
+done
+
+# ---------- 防火墙放行（专用链 F50SSH：卸载时整链删除，与端口无关） ----------
 if command -v iptables >/dev/null 2>&1; then
-  iptables -C INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null \
-    || iptables -I INPUT 1 -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null
+  iptables -N F50SSH 2>/dev/null
+  iptables -F F50SSH 2>/dev/null          # 每次开机重建链内容，避免旧端口规则堆积
+  iptables -A F50SSH -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null
+  iptables -A F50SSH -j RETURN 2>/dev/null
+  iptables -C INPUT -p tcp -j F50SSH 2>/dev/null \
+    || iptables -I INPUT 1 -p tcp -j F50SSH 2>/dev/null
 fi
 
 # ---------- 防重复启动 ----------

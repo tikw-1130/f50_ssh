@@ -69,6 +69,61 @@ F50/U30 等中兴随身WiFi固件为裁剪版 Android，部分系统文件与常
   system/etc/passwd，旧副本与挂载源分离
 - 处理：同时写挂载源与模块副本（双写），保持所有副本一致
 
+## 问题 9：scp 报 `scp: inaccessible or not found`
+
+- 现象：`scp -O -P 2222 文件 root@192.168.0.1:/data/local/tmp/` 报远端找不到 scp
+- 原因：dropbear 在 `svr-chansession.c` 的 `execchild()` 里用**编译期常量**覆盖会话 PATH
+  （`addnewvar("PATH", DEFAULT_ROOT_PATH)`，root 登录取 `DEFAULT_ROOT_PATH`，
+  定义在 `src/default_options.h`）。它不继承 `service.sh` 的环境，`service.sh` 里
+  `export PATH` 无效；而 `DEFAULT_ROOT_PATH` 里的 `/usr/sbin:/usr/bin:/sbin:/bin`
+  全在只读 erofs 的 `/system` 下，运行时无法写入
+- 处理：v1.0.1 用 `scripts/localoptions.h` 覆盖
+  `#define DEFAULT_ROOT_PATH "/usr/sbin:/usr/bin:/sbin:/bin:/data/adb/f50ssh/bin"`
+  重编 dropbear（`Makefile.in` 见到构建根目录的 `localoptions.h` 会自动加
+  `-DLOCALOPTIONS_H_EXISTS`，`src/options.h` 先包含它再包含带 `#ifndef` 包装的
+  `default_options_guard.h`，所以不需要 `#undef`）；`service.sh` 每次开机在
+  `/data/adb/f50ssh/bin` 建 `scp` / `dbclient` 软链（失败回退复制）
+- 验证：`ssh -p 2222 root@192.168.0.1 'echo $PATH; command -v scp'`
+  期望 PATH 末尾含 `/data/adb/f50ssh/bin`、`command -v scp` 输出该目录下的 scp。
+  注意：升级后必须 `service.sh restart`（或重启设备），`service.sh` 在旧进程存活时
+  会直接 `exit 0`，不会替换成新二进制
+
+## 问题 10：scp 报 `sftp-server: inaccessible or not found`
+
+- 现象：不加 `-O` 时报 `sh: /usr/libexec/sftp-server: inaccessible or not found`
+- 原因：OpenSSH 9+ 的 `scp` 默认走 SFTP 协议；dropbear 自身不提供 sftp-server，
+  但 2026.95 默认编译了 `DROPBEAR_SFTPSERVER 1` + `SFTPSERVER_PATH "/usr/libexec/sftp-server"`，
+  收到 subsystem `sftp` 时把命令替换成该路径再交给 `sh -c`，于是抛出误导性的 shell 报错
+- 处理：v1.0.1 在 `localoptions.h` 里 `#define DROPBEAR_SFTPSERVER 0`，子系统请求直接失败，
+  报错更干净；客户端**必须**用 `scp -O`（传统 scp 协议）。若日后随模块附带静态
+  sftp-server，可改为覆盖 `SFTPSERVER_PATH` 指向它，届时 `scp` 免 `-O`、`sftp` 也可用
+
+## 问题 11：卸载后的残留
+
+- 现象：卸载模块后仍能看到 2222 端口放行规则、/etc/passwd 被覆盖、或 dropbear 进程还在
+- 残留分两类：
+
+  | 类别 | 具体项 | 清除方式 |
+  |---|---|---|
+  | 运行态（uninstall.sh 立即清） | dropbear 进程、bind mount 的 /etc/passwd、iptables 规则、/data/adb/f50ssh 全目录（含 password.conf、主机密钥、bin/ 软链） | 卸载脚本 |
+  | boot 期 / 内核态（只能重启清） | Magisk magic mount 的 /system/etc/passwd、/system/etc/shells；`magiskpolicy --live` 注入的 SELinux 规则 | 重启 |
+
+- 原因：
+  - magic mount 在 boot 期建立，卸载/停用模块不会立即 umount
+  - SELinux 策略规则只增不删，`magiskpolicy` 没有删除 allow 规则的语句，
+    `--live` 写入的是内核内存策略，重启即失效
+  - 手动 `rm -rf /data/adb/modules/f50_ssh` 会让 uninstall.sh 完全不执行；
+    且此后 `readlink /proc/$p/exe` 变成 `... (deleted)`，按 exe 路径精确匹配的
+    kill 也会失效
+- 处理（v1.0.2）：
+  - iptables 改用专用链 `F50SSH`（`INPUT` 里一条 `-p tcp -j F50SSH` 跳转，
+    链内只 ACCEPT 配置端口 + `RETURN`），卸载时整链删除，与端口历史无关
+  - 进程匹配兼容 `"$DB (deleted)"`
+  - `service.sh` 每次开机生成 `/data/adb/f50ssh/cleanup.sh` 兜底脚本，
+    模块目录被手删后仍可执行 `sh /data/adb/f50ssh/cleanup.sh` 自救
+  - 卸载脚本结尾输出自检结果（mount / iptables / 进程 / 目录）
+  - **结论：卸载后重启一次，即与安装前完全一致**
+
 ## 调试方法
 
 1. 编译 DEBUG_TRACE=4 的 dropbear：
